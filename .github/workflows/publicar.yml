@@ -1,0 +1,49 @@
+name: Publicar release
+
+on:
+  push:
+    branches: ['publicar/**']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: organizador-sped-publicacao
+  queue: max
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Publicar o executável no GitHub
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $branch = $env:GITHUB_REF_NAME
+          if ($branch -notmatch '^publicar/(v[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Branch de publicação inválida.' }
+          $tag = $Matches[1]
+          $versao = [version]($tag.Substring(1) + '.0')
+          $arquivo = (Resolve-Path -LiteralPath 'pacote/Organizar-SPED.exe').Path
+          $identidade = [Reflection.AssemblyName]::GetAssemblyName($arquivo)
+          if ($identidade.Name -ne 'Organizar-SPED' -or $identidade.Version -ne $versao) {
+            throw 'Identidade ou versão incorreta do executável.'
+          }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft --jq '.isDraft' 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            $anterior = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>$null
+            $maisRecente = $LASTEXITCODE -ne 0 -or $versao -gt [version]($anterior.Substring(1) + '.0')
+            $main = gh api "repos/$env:GITHUB_REPOSITORY/branches/main" --jq '.commit.sha'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release create $tag $arquivo --repo $env:GITHUB_REPOSITORY --target $main --title "Organizador SPED $tag" --notes "Executável portátil do Organizador SPED para Windows." "--latest=$($maisRecente.ToString().ToLowerInvariant())"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $digest = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name == "Organizar-SPED.exe") | .digest'
+          if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'O executável publicado precisa de um SHA-256 do GitHub.' }
+          gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
